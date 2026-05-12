@@ -1076,6 +1076,17 @@ static void BeginFormFieldChoice(MainWindow* win, FormFieldInfo* field);
 static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field);
 bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp);
 
+// Invalidate every tile on the page. Form-field writes can have far-reaching
+// effects (radio-group deselect, AcroForm calculate cascades), so per-widget
+// invalidation isn't safe — go page-wide.
+static void InvalidateFormPage(DisplayModel* dm, int pageNo) {
+    if (!dm) {
+        return;
+    }
+    RectF mediabox = dm->GetEngine()->PageMediabox(pageNo);
+    gRenderCache->Invalidate(dm, pageNo, mediabox);
+}
+
 static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     if (IsRightDragging(win)) {
@@ -1115,7 +1126,7 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
                     case FormFieldType::Checkbox:
                     case FormFieldType::Radiobutton:
                         if (ToggleFormFieldCheckbox(dm->GetEngine(), field)) {
-                            gRenderCache->Invalidate(dm, pageNoForm, field->bounds);
+                            InvalidateFormPage(dm, pageNoForm);
                             ScheduleRepaint(win, 0);
                         }
                         delete field;
@@ -1418,9 +1429,10 @@ static void FormEditCommit() {
     TempStr utf8 = HwndGetTextTemp(hwnd);
     DisplayModel* dm = win->AsFixed();
     if (dm && SetFormFieldTextValue(dm->GetEngine(), field, utf8 ? utf8 : "")) {
-        gRenderCache->Invalidate(dm, pageNo, bounds);
+        InvalidateFormPage(dm, pageNo);
         ScheduleRepaint(win, 0);
     }
+    (void)bounds;
     FormEditDestroyWindow();
 }
 
@@ -1561,10 +1573,11 @@ static void FormComboCommitSelection() {
     if (sel >= 0 && sel < field->options.Size()) {
         DisplayModel* dm = win->AsFixed();
         if (dm && SetFormFieldChoiceValue(dm->GetEngine(), field, field->options[sel])) {
-            gRenderCache->Invalidate(dm, pageNo, bounds);
+            InvalidateFormPage(dm, pageNo);
             ScheduleRepaint(win, 0);
         }
     }
+    (void)bounds;
     FormComboDestroyWindow();
 }
 

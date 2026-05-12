@@ -511,6 +511,21 @@ bool ToggleFormFieldCheckbox(EngineBase* engine, FormFieldInfo* field) {
         ScopedCritSec cs(&e->docLock);
         fz_try(ctx) {
             pdf_toggle_widget(ctx, field->widget);
+            // Radio toggle deselects siblings via the parent field; their
+            // appearance streams need explicit regeneration, otherwise the
+            // tile cache shows stale visuals. Walk every widget on this
+            // page and refresh — cheap, and correct for checkbox calc
+            // cascades too.
+            FzPageInfo* pi = e->GetFzPageInfoCanFail(field->pageNo);
+            if (pi && pi->page) {
+                pdf_page* pdfpage = pdf_page_from_fz_page(ctx, pi->page);
+                if (pdfpage) {
+                    for (pdf_annot* w = pdf_first_widget(ctx, pdfpage); w;
+                         w = pdf_next_widget(ctx, w)) {
+                        pdf_update_annot(ctx, w);
+                    }
+                }
+            }
             ok = true;
         }
         fz_catch(ctx) {
