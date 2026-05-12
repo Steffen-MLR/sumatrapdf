@@ -2005,6 +2005,30 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
         return TRUE;
     }
 
+    // Form-field hover feedback: text widgets get an I-beam, choice/button
+    // widgets get a hand. The tooltip carries the field name so users can
+    // tell unlabeled fields apart.
+    {
+        int pageNoForm = dm->GetPageNoByPoint(pt);
+        if (pageNoForm > 0) {
+            PointF pagePt = dm->CvtFromScreen(pt, pageNoForm);
+            FormFieldInfo* field = FindFormFieldAt(dm->GetEngine(), pageNoForm,
+                                                   pagePt.x, pagePt.y);
+            if (field) {
+                bool useIBeam = field->type == FormFieldType::Text;
+                SetCursorCached(useIBeam ? IDC_IBEAM : IDC_HAND);
+                if (field->name && *field->name) {
+                    Rect rc = dm->CvtToScreen(pageNoForm, field->bounds);
+                    win->ShowToolTip(field->name, rc, true);
+                } else {
+                    win->DeleteToolTip();
+                }
+                delete field;
+                return TRUE;
+            }
+        }
+    }
+
     int pageNo = 0;
     IPageElement* pageEl = dm->GetElementAtPos(pt, &pageNo);
     if (!pageEl) {
