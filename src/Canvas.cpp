@@ -1324,6 +1324,170 @@ static void OnMouseLeftButtonUp(MainWindow* win, int x, int y, WPARAM key) {
 
 bool gDisableInteractiveInverseSearch = false;
 
+// ----- inline form-field text editor (phase 3) ------------------------------
+//
+// One editor at a time per process; that matches user reality (you're typing
+// in one field) and avoids tracking per-window state. Editor lives as a
+// WS_CHILD WC_EDITW on the canvas HWND, subclassed so Enter/Esc don't fall
+// through to the document. Commit-on-focus-loss (Adobe-style) means clicking
+// elsewhere automatically saves.
+
+static HWND gFormEditHwnd = nullptr;
+static MainWindow* gFormEditWin = nullptr;
+static FormFieldInfo* gFormEditField = nullptr;
+static int gFormEditPageNo = 0;
+static RectF gFormEditPageBounds = {};
+static WNDPROC gFormEditOrigProc = nullptr;
+static bool gFormEditInTeardown = false;
+
+static void FormEditDestroyWindow();
+static void FormEditCommit();
+
+static void FormEditCancel() {
+    if (!gFormEditHwnd) {
+        return;
+    }
+    FormEditDestroyWindow();
+}
+
+static void FormEditCommit() {
+    if (!gFormEditHwnd || gFormEditInTeardown) {
+        return;
+    }
+    HWND hwnd = gFormEditHwnd;
+    MainWindow* win = gFormEditWin;
+    FormFieldInfo* field = gFormEditField;
+    int pageNo = gFormEditPageNo;
+    RectF bounds = gFormEditPageBounds;
+    if (!win || !field) {
+        FormEditDestroyWindow();
+        return;
+    }
+    TempStr utf8 = HwndGetTextTemp(hwnd);
+    DisplayModel* dm = win->AsFixed();
+    if (dm && SetFormFieldTextValue(dm->GetEngine(), field, utf8 ? utf8 : "")) {
+        gRenderCache->Invalidate(dm, pageNo, bounds);
+        ScheduleRepaint(win, 0);
+    }
+    FormEditDestroyWindow();
+}
+
+static void FormEditDestroyWindow() {
+    if (gFormEditInTeardown) {
+        return;
+    }
+    gFormEditInTeardown = true;
+    if (gFormEditHwnd) {
+        HWND h = gFormEditHwnd;
+        gFormEditHwnd = nullptr;
+        // restore original wndproc before destroying so the subclass sees
+        // no further messages (the focus-loss commit path runs only once)
+        if (gFormEditOrigProc) {
+            SetWindowLongPtr(h, GWLP_WNDPROC, (LONG_PTR)gFormEditOrigProc);
+            gFormEditOrigProc = nullptr;
+        }
+        DestroyWindow(h);
+    }
+    delete gFormEditField;
+    gFormEditField = nullptr;
+    gFormEditWin = nullptr;
+    gFormEditPageNo = 0;
+    gFormEditPageBounds = {};
+    gFormEditInTeardown = false;
+}
+
+static LRESULT CALLBACK FormEditWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) {
+                FormEditCancel();
+                return 0;
+            }
+            if (wp == VK_RETURN) {
+                // single-line editor: Enter commits. (Multiline gets newline
+                // via ES_WANTRETURN in a later iteration.)
+                FormEditCommit();
+                return 0;
+            }
+            break;
+        case WM_CHAR:
+            if (wp == VK_ESCAPE || wp == VK_RETURN) {
+                // already handled in WM_KEYDOWN; eat to prevent edit beep
+                return 0;
+            }
+            break;
+        case WM_KILLFOCUS:
+            // commit-on-focus-loss: clicking elsewhere saves the edit.
+            // post the commit so we don't destroy the window while the
+            // focus message is still being processed.
+            PostMessage(hwnd, WM_APP + 1, 0, 0);
+            break;
+        case WM_APP + 1:
+            FormEditCommit();
+            return 0;
+    }
+    if (gFormEditOrigProc) {
+        return CallWindowProcW(gFormEditOrigProc, hwnd, msg, wp, lp);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field) {
+    if (!win || !field || !win->AsFixed()) {
+        delete field;
+        return;
+    }
+    if (gFormEditHwnd) {
+        // commit any pending edit first
+        FormEditCommit();
+    }
+    DisplayModel* dm = win->AsFixed();
+    Rect screenRect = dm->CvtToScreen(field->pageNo, field->bounds);
+
+    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL;
+    if (field->isPassword) {
+        style |= ES_PASSWORD;
+    }
+    if (field->isMultiline) {
+        style |= ES_MULTILINE | ES_AUTOVSCROLL;
+    }
+    DWORD exStyle = WS_EX_CLIENTEDGE;
+    HMODULE hmod = GetModuleHandleW(nullptr);
+    HWND hwnd = CreateWindowExW(exStyle, WC_EDITW, L"", style,
+                                screenRect.x, screenRect.y, screenRect.dx, screenRect.dy,
+                                win->hwndCanvas, nullptr, hmod, nullptr);
+    if (!hwnd) {
+        delete field;
+        return;
+    }
+    if (field->maxLen > 0) {
+        SendMessage(hwnd, EM_LIMITTEXT, (WPARAM)field->maxLen, 0);
+    }
+    HDC hdc = GetDC(win->hwndCanvas);
+    int fontSize = (int)(screenRect.dy * 0.55f);
+    if (fontSize < 8) {
+        fontSize = 8;
+    } else if (fontSize > 48) {
+        fontSize = 48;
+    }
+    HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
+    ReleaseDC(win->hwndCanvas, hdc);
+    SetWindowFont(hwnd, font, TRUE);
+
+    HwndSetText(hwnd, field->value ? field->value : "");
+
+    gFormEditHwnd = hwnd;
+    gFormEditWin = win;
+    gFormEditField = field;
+    gFormEditPageNo = field->pageNo;
+    gFormEditPageBounds = field->bounds;
+    gFormEditOrigProc = (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC);
+    SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)FormEditWndProc);
+
+    SendMessage(hwnd, EM_SETSEL, 0, -1);
+    HwndSetFocus(hwnd);
+}
+
 static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     auto isLeft = bit::IsMaskSet(key, (WPARAM)MK_LBUTTON);
@@ -1347,12 +1511,16 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
             FormFieldInfo* field = FindFormFieldAt(dmForm->GetEngine(), pageNoForm,
                                                    pagePt.x, pagePt.y);
             if (field) {
+                if (field->type == FormFieldType::Text && !field->isReadOnly) {
+                    // Phase 3: open inline editor. Editor takes ownership of
+                    // `field` and commits on Enter / focus loss.
+                    BeginFormFieldEdit(win, field);
+                    return;
+                }
                 bool changed = false;
                 switch (field->type) {
                     case FormFieldType::Text:
-                        // placeholder write — Phase 3 brings the inline editor
-                        changed = SetFormFieldTextValue(dmForm->GetEngine(), field,
-                                                       "(filled)");
+                        // read-only fallthrough — nothing to do
                         break;
                     case FormFieldType::Checkbox:
                     case FormFieldType::Radiobutton:
