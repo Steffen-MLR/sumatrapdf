@@ -346,6 +346,9 @@ struct AboutLayoutInfoEl {
 };
 
 static AboutLayoutInfoEl gAboutLayoutInfo[] = {
+    // Fork attribution — GPLv3 §5(a) requires prominent notices when the
+    // program is modified. This is a downstream fork; upstream is unmodified.
+    {"fork", "Steffen-MLR/sumatrapdf (form-filling)", "https://github.com/Steffen-MLR/sumatrapdf"},
     {"website", "SumatraPDF website", kWebsiteURL},
     {"manual", "SumatraPDF manual", kManualURL},
     {"forums", "SumatraPDF forums", "https://github.com/sumatrapdfreader/sumatrapdf/discussions"},
