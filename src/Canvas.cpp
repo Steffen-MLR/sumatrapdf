@@ -1070,6 +1070,12 @@ static bool StopAnnotationResize(MainWindow* win, int x, int y, bool aborted) {
     return true;
 }
 
+// Forward decls — OnMouseLeftButtonDown's single-click form-widget handler
+// calls these; their definitions live later in this file.
+static void BeginFormFieldChoice(MainWindow* win, FormFieldInfo* field);
+static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field);
+bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp);
+
 static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     if (IsRightDragging(win)) {
@@ -1094,6 +1100,42 @@ static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
     DisplayModel* dm = win->AsFixed();
     ReportIf(!dm);
     Point pt{x, y};
+
+    // Form widgets that respond to a plain click (checkbox/radio/combo/list).
+    // Text widgets keep dblclk-to-edit so single-click doesn't accidentally
+    // pop the inline editor while the user just meant to click through.
+    {
+        int pageNoForm = dm->GetPageNoByPoint(pt);
+        if (pageNoForm > 0) {
+            PointF pagePt = dm->CvtFromScreen(pt, pageNoForm);
+            FormFieldInfo* field = FindFormFieldAt(dm->GetEngine(), pageNoForm,
+                                                   pagePt.x, pagePt.y);
+            if (field && !field->isReadOnly) {
+                switch (field->type) {
+                    case FormFieldType::Checkbox:
+                    case FormFieldType::Radiobutton:
+                        if (ToggleFormFieldCheckbox(dm->GetEngine(), field)) {
+                            gRenderCache->Invalidate(dm, pageNoForm, field->bounds);
+                            ScheduleRepaint(win, 0);
+                        }
+                        delete field;
+                        win->dragStartPending = false;
+                        return;
+                    case FormFieldType::Combobox:
+                    case FormFieldType::Listbox:
+                        // BeginFormFieldChoice takes ownership of `field`
+                        BeginFormFieldChoice(win, field);
+                        win->dragStartPending = false;
+                        return;
+                    default:
+                        break;
+                }
+                delete field;
+            } else if (field) {
+                delete field;
+            }
+        }
+    }
 
     WindowTab* tab = win->CurrentTab();
     Annotation* annot = dm->GetAnnotationAtPos(pt, tab->selectedAnnotation);
@@ -1340,6 +1382,16 @@ static RectF gFormEditPageBounds = {};
 static WNDPROC gFormEditOrigProc = nullptr;
 static bool gFormEditInTeardown = false;
 
+// Choice-widget dropdown state (combobox / listbox).
+constexpr int kFormComboChildId = 0xF01B;
+static HWND gFormComboHwnd = nullptr;
+static MainWindow* gFormComboWin = nullptr;
+static FormFieldInfo* gFormComboField = nullptr;
+static int gFormComboPageNo = 0;
+static RectF gFormComboPageBounds = {};
+static WNDPROC gFormComboOrigProc = nullptr;
+static bool gFormComboInTeardown = false;
+
 static void FormEditDestroyWindow();
 static void FormEditCommit();
 
@@ -1488,6 +1540,179 @@ static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field) {
     HwndSetFocus(hwnd);
 }
 
+// ----- inline form-field choice dropdown (phase 4) --------------------------
+
+static void FormComboDestroyWindow();
+
+static void FormComboCommitSelection() {
+    if (!gFormComboHwnd || gFormComboInTeardown) {
+        return;
+    }
+    HWND hwnd = gFormComboHwnd;
+    MainWindow* win = gFormComboWin;
+    FormFieldInfo* field = gFormComboField;
+    int pageNo = gFormComboPageNo;
+    RectF bounds = gFormComboPageBounds;
+    if (!win || !field) {
+        FormComboDestroyWindow();
+        return;
+    }
+    int sel = (int)SendMessage(hwnd, CB_GETCURSEL, 0, 0);
+    if (sel >= 0 && sel < field->options.Size()) {
+        DisplayModel* dm = win->AsFixed();
+        if (dm && SetFormFieldChoiceValue(dm->GetEngine(), field, field->options[sel])) {
+            gRenderCache->Invalidate(dm, pageNo, bounds);
+            ScheduleRepaint(win, 0);
+        }
+    }
+    FormComboDestroyWindow();
+}
+
+static void FormComboCancel() {
+    FormComboDestroyWindow();
+}
+
+static void FormComboDestroyWindow() {
+    if (gFormComboInTeardown) {
+        return;
+    }
+    gFormComboInTeardown = true;
+    if (gFormComboHwnd) {
+        HWND h = gFormComboHwnd;
+        gFormComboHwnd = nullptr;
+        if (gFormComboOrigProc) {
+            SetWindowLongPtr(h, GWLP_WNDPROC, (LONG_PTR)gFormComboOrigProc);
+            gFormComboOrigProc = nullptr;
+        }
+        DestroyWindow(h);
+    }
+    delete gFormComboField;
+    gFormComboField = nullptr;
+    gFormComboWin = nullptr;
+    gFormComboPageNo = 0;
+    gFormComboPageBounds = {};
+    gFormComboInTeardown = false;
+}
+
+static LRESULT CALLBACK FormComboWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) {
+                FormComboCancel();
+                return 0;
+            }
+            if (wp == VK_RETURN) {
+                FormComboCommitSelection();
+                return 0;
+            }
+            break;
+        case WM_CHAR:
+            if (wp == VK_ESCAPE || wp == VK_RETURN) {
+                return 0;
+            }
+            break;
+    }
+    if (gFormComboOrigProc) {
+        return CallWindowProcW(gFormComboOrigProc, hwnd, msg, wp, lp);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void BeginFormFieldChoice(MainWindow* win, FormFieldInfo* field) {
+    if (!win || !field || !win->AsFixed()) {
+        delete field;
+        return;
+    }
+    if (gFormComboHwnd) {
+        FormComboCommitSelection();
+    }
+    if (gFormEditHwnd) {
+        FormEditCommit();
+    }
+    DisplayModel* dm = win->AsFixed();
+    Rect screenRect = dm->CvtToScreen(field->pageNo, field->bounds);
+
+    bool isListbox = (field->type == FormFieldType::Listbox);
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_VSCROLL;
+    if (isListbox) {
+        // listbox keeps its full pane visible; use widget height as-is
+        style |= CBS_SIMPLE | CBS_HASSTRINGS;
+    } else {
+        // dropdown: combobox height in the create call is the *expanded*
+        // height of the dropdown, not the closed combo. Reserve a sensible
+        // amount; CB_SETITEMHEIGHT could refine.
+        style |= CBS_DROPDOWNLIST | CBS_HASSTRINGS;
+    }
+    int dropHeight = screenRect.dy * 8;
+    if (dropHeight < 120) {
+        dropHeight = 120;
+    }
+    HMODULE hmod = GetModuleHandleW(nullptr);
+    HWND hwnd = CreateWindowExW(0, WC_COMBOBOXW, L"", style,
+                                screenRect.x, screenRect.y,
+                                screenRect.dx, isListbox ? screenRect.dy : dropHeight,
+                                win->hwndCanvas, (HMENU)(uintptr_t)kFormComboChildId,
+                                hmod, nullptr);
+    if (!hwnd) {
+        delete field;
+        return;
+    }
+    HDC hdc = GetDC(win->hwndCanvas);
+    int fontSize = (int)(screenRect.dy * 0.55f);
+    if (fontSize < 8) {
+        fontSize = 8;
+    } else if (fontSize > 48) {
+        fontSize = 48;
+    }
+    HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
+    ReleaseDC(win->hwndCanvas, hdc);
+    SetWindowFont(hwnd, font, TRUE);
+
+    int sel = -1;
+    for (int i = 0; i < field->options.Size(); i++) {
+        const char* opt = field->options[i];
+        WCHAR* w = ToWStrTemp(opt ? opt : "");
+        SendMessageW(hwnd, CB_ADDSTRING, 0, (LPARAM)w);
+        if (field->value && opt && str::Eq(opt, field->value)) {
+            sel = i;
+        }
+    }
+    if (sel >= 0) {
+        SendMessage(hwnd, CB_SETCURSEL, sel, 0);
+    }
+
+    gFormComboHwnd = hwnd;
+    gFormComboWin = win;
+    gFormComboField = field;
+    gFormComboPageNo = field->pageNo;
+    gFormComboPageBounds = field->bounds;
+    gFormComboOrigProc = (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC);
+    SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)FormComboWndProc);
+
+    HwndSetFocus(hwnd);
+    if (!isListbox) {
+        SendMessage(hwnd, CB_SHOWDROPDOWN, TRUE, 0);
+    }
+}
+
+// Called from WndProcCanvasFixedPageUI on WM_COMMAND from our combo/listbox child.
+// Returns true if the message was for our control and was consumed.
+bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp) {
+    if ((HWND)lp != gFormComboHwnd) {
+        return false;
+    }
+    WORD code = HIWORD(wp);
+    if (code == CBN_SELENDOK || code == LBN_SELCHANGE) {
+        FormComboCommitSelection();
+        return true;
+    }
+    if (code == CBN_SELENDCANCEL || code == CBN_KILLFOCUS || code == LBN_KILLFOCUS) {
+        FormComboCancel();
+        return true;
+    }
+    return false;
+}
+
 static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     auto isLeft = bit::IsMaskSet(key, (WPARAM)MK_LBUTTON);
@@ -1517,44 +1742,9 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
                     BeginFormFieldEdit(win, field);
                     return;
                 }
-                bool changed = false;
-                switch (field->type) {
-                    case FormFieldType::Text:
-                        // read-only fallthrough — nothing to do
-                        break;
-                    case FormFieldType::Checkbox:
-                    case FormFieldType::Radiobutton:
-                        changed = ToggleFormFieldCheckbox(dmForm->GetEngine(), field);
-                        break;
-                    case FormFieldType::Combobox:
-                    case FormFieldType::Listbox: {
-                        // cycle to next option; placeholder for Phase 4 UI
-                        int idx = -1;
-                        if (field->value && field->options.Size() > 0) {
-                            for (int i = 0; i < field->options.Size(); i++) {
-                                if (str::Eq(field->options[i], field->value)) {
-                                    idx = i;
-                                    break;
-                                }
-                            }
-                        }
-                        int nextIdx = (idx + 1) % field->options.Size();
-                        if (field->options.Size() > 0) {
-                            changed = SetFormFieldChoiceValue(dmForm->GetEngine(), field,
-                                                              field->options[nextIdx]);
-                        }
-                    } break;
-                    default:
-                        break;
-                }
-                if (changed) {
-                    gRenderCache->Invalidate(dmForm, pageNoForm, field->bounds);
-                    ScheduleRepaint(win, 0);
-                }
+                // Other widget types (checkbox / radio / combo / list) are
+                // now wired to single-click in OnMouseLeftButtonDown.
                 delete field;
-                if (changed) {
-                    return;
-                }
             }
         }
     }
@@ -2863,6 +3053,14 @@ static LRESULT WndProcCanvasFixedPageUI(MainWindow* win, HWND hwnd, UINT msg, WP
         case WM_LBUTTONDBLCLK:
             OnMouseLeftButtonDblClk(win, x, y, wp);
             return 0;
+
+        case WM_COMMAND:
+            // Notifications from the inline form-field combo/listbox child.
+            // Other WM_COMMAND sources fall through to default handling.
+            if (FormChoiceHandleCommand(wp, lp)) {
+                return 0;
+            }
+            break;
 
         case WM_MBUTTONDOWN:
             SetTimer(hwnd, SMOOTHSCROLL_TIMER_ID, SMOOTHSCROLL_DELAY_IN_MS, nullptr);
