@@ -1334,6 +1334,63 @@ static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
         }
     }
 
+    // Form-filling preview: double-click on a form widget routes to the
+    // form-field module. Phase 1: text -> write a placeholder; checkbox /
+    // radio -> toggle; combo / list -> cycle to next option. Phase 3 will
+    // replace this with a proper inline editor; for now this proves the
+    // full pipeline including render-cache invalidation.
+    if (DisplayModel* dmForm = win->AsFixed()) {
+        Point ptForm{x, y};
+        int pageNoForm = dmForm->GetPageNoByPoint(ptForm);
+        if (pageNoForm > 0) {
+            PointF pagePt = dmForm->CvtFromScreen(ptForm, pageNoForm);
+            FormFieldInfo* field = FindFormFieldAt(dmForm->GetEngine(), pageNoForm,
+                                                   pagePt.x, pagePt.y);
+            if (field) {
+                bool changed = false;
+                switch (field->type) {
+                    case FormFieldType::Text:
+                        // placeholder write — Phase 3 brings the inline editor
+                        changed = SetFormFieldTextValue(dmForm->GetEngine(), field,
+                                                       "(filled)");
+                        break;
+                    case FormFieldType::Checkbox:
+                    case FormFieldType::Radiobutton:
+                        changed = ToggleFormFieldCheckbox(dmForm->GetEngine(), field);
+                        break;
+                    case FormFieldType::Combobox:
+                    case FormFieldType::Listbox: {
+                        // cycle to next option; placeholder for Phase 4 UI
+                        int idx = -1;
+                        if (field->value && field->options.Size() > 0) {
+                            for (int i = 0; i < field->options.Size(); i++) {
+                                if (str::Eq(field->options[i], field->value)) {
+                                    idx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        int nextIdx = (idx + 1) % field->options.Size();
+                        if (field->options.Size() > 0) {
+                            changed = SetFormFieldChoiceValue(dmForm->GetEngine(), field,
+                                                              field->options[nextIdx]);
+                        }
+                    } break;
+                    default:
+                        break;
+                }
+                if (changed) {
+                    gRenderCache->Invalidate(dmForm, pageNoForm, field->bounds);
+                    ScheduleRepaint(win, 0);
+                }
+                delete field;
+                if (changed) {
+                    return;
+                }
+            }
+        }
+    }
+
     DisplayModel* dm = win->AsFixed();
     // note: before 3.5 double-click used to turn 2 pages
     // OnMouseLeftButtonDown(win, x, y, key);

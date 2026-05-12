@@ -92,6 +92,69 @@ RectF GetBounds(Annotation*);
 RectF GetRect(Annotation*);
 void SetRect(Annotation*, RectF);
 void SetQuadPointsAsRect(Annotation*, const Vec<RectF>&);
+
+// Form-field (AcroForm widget) read/edit model.
+//
+// In MuPDF, widgets are a sibling iterator to ordinary annotations
+// (pdf_first_widget / pdf_next_widget). Sumatra's pi->annotations
+// vec only holds pdf_first_annot results, so widgets are absent there
+// and GetAnnotationAtPos can't see them — this module is the entry
+// point for everything form-related.
+
+class EngineBase;
+class EngineMupdf;
+
+// Widget kinds. Numeric values match MuPDF's pdf_widget_type enum but
+// are restated so callers don't need to include mupdf headers.
+enum class FormFieldType : int {
+    Unknown = 0,
+    PushButton = 1,
+    Checkbox = 2,
+    Combobox = 3,
+    Listbox = 4,
+    Radiobutton = 5,
+    Signature = 6,
+    Text = 7,
+};
+
+struct FormFieldInfo {
+    pdf_annot* widget = nullptr;     // not owned (lifetime tied to engine)
+    int pageNo = -1;
+    FormFieldType type = FormFieldType::Unknown;
+    int flags = 0;                   // pdf_field_flags()
+    bool isReadOnly = false;
+    bool isMultiline = false;        // text only
+    bool isPassword = false;         // text only
+    int maxLen = 0;                  // text only, 0 = unlimited
+    RectF bounds = {};               // in page coordinates
+    char* name = nullptr;            // dotted field path (owned)
+    char* value = nullptr;           // current value snapshot (owned, may be null)
+    Vec<char*> options;              // choice exportvalues (each owned)
+
+    FormFieldInfo() = default;
+    ~FormFieldInfo();
+};
+
+// Enumerate every widget on the given page. Caller owns the returned
+// vec and each FormFieldInfo*; free with FreeFormFields.
+Vec<FormFieldInfo*>* EnumerateFormFields(EngineBase* engine, int pageNo);
+void FreeFormFields(Vec<FormFieldInfo*>* fields);
+
+// Return the topmost widget whose bbox contains (pageX, pageY), or nullptr.
+// Caller owns the result. Hit-test order matches MuPDF's iteration order.
+FormFieldInfo* FindFormFieldAt(EngineBase* engine, int pageNo, float pageX, float pageY);
+
+// Apply a new text value to a text widget. Returns false for non-text
+// widgets, read-only widgets, or mupdf errors. Caller is responsible
+// for invalidating the render cache for field->bounds afterwards.
+bool SetFormFieldTextValue(EngineBase* engine, FormFieldInfo* field, const char* newValue);
+
+// Toggle a checkbox or set a radio button on. Returns false for other types.
+bool ToggleFormFieldCheckbox(EngineBase* engine, FormFieldInfo* field);
+
+// Select an option in a combo/listbox. value is the export value (one of
+// field->options). Returns false for other widget types.
+bool SetFormFieldChoiceValue(EngineBase* engine, FormFieldInfo* field, const char* exportValue);
 // Vec<Annotation*> FilterAnnotationsForPage(Vec<Annotation*>* annots, int pageNo);
 
 // EditAnnotations.cpp

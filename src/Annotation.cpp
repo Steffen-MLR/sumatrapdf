@@ -305,6 +305,260 @@ void SetQuadPointsAsRect(Annotation* annot, const Vec<RectF>& rects) {
     MarkNotificationAsModified(e, annot);
 }
 
+// ----- form fields (AcroForm widgets) ---------------------------------------
+
+FormFieldInfo::~FormFieldInfo() {
+    str::Free(name);
+    str::Free(value);
+    for (char* opt : options) {
+        str::Free(opt);
+    }
+}
+
+// Mark the document dirty for save and invalidate the engine's cached display
+// list for this page. Callers still must invalidate the render cache to get
+// a fresh tile bitmap (Sumatra's RenderCache is separate from the display
+// list and stays alive after the display list is dropped).
+static void NotifyFormFieldModified(EngineMupdf* e, pdf_annot* widget, int pageNo) {
+    Annotation tmp;
+    tmp.type = AnnotationType::Widget;
+    tmp.pageNo = pageNo;
+    tmp.engine = e;
+    tmp.pdfannot = widget;
+    MarkNotificationAsModified(e, &tmp);
+    // Annotation dtor doesn't drop pdfannot (it's "not owned").
+}
+
+static FormFieldType FormFieldTypeFromMupdf(int t) {
+    switch (t) {
+        case PDF_WIDGET_TYPE_BUTTON:
+            return FormFieldType::PushButton;
+        case PDF_WIDGET_TYPE_CHECKBOX:
+            return FormFieldType::Checkbox;
+        case PDF_WIDGET_TYPE_COMBOBOX:
+            return FormFieldType::Combobox;
+        case PDF_WIDGET_TYPE_LISTBOX:
+            return FormFieldType::Listbox;
+        case PDF_WIDGET_TYPE_RADIOBUTTON:
+            return FormFieldType::Radiobutton;
+        case PDF_WIDGET_TYPE_SIGNATURE:
+            return FormFieldType::Signature;
+        case PDF_WIDGET_TYPE_TEXT:
+            return FormFieldType::Text;
+        default:
+            return FormFieldType::Unknown;
+    }
+}
+
+// Build a FormFieldInfo from a live pdf_annot widget pointer. Caller holds
+// docLock. Returns nullptr if the widget can't be classified.
+static FormFieldInfo* BuildFormFieldInfo(fz_context* ctx, pdf_annot* widget, int pageNo) {
+    auto info = new FormFieldInfo();
+    info->widget = widget;
+    info->pageNo = pageNo;
+
+    fz_try(ctx) {
+        int t = pdf_widget_type(ctx, widget);
+        info->type = FormFieldTypeFromMupdf(t);
+        info->flags = pdf_annot_field_flags(ctx, widget);
+        info->isReadOnly = pdf_widget_is_readonly(ctx, widget) != 0;
+        info->bounds = ToRectF(pdf_bound_widget(ctx, widget));
+
+        pdf_obj* fieldObj = pdf_annot_obj(ctx, widget);
+        if (fieldObj) {
+            char* fieldName = pdf_load_field_name(ctx, fieldObj);
+            if (fieldName) {
+                info->name = str::Dup(fieldName);
+                fz_free(ctx, fieldName);
+            }
+        }
+        const char* valStr = pdf_annot_field_value(ctx, widget);
+        if (valStr) {
+            info->value = str::Dup(valStr);
+        }
+
+        if (info->type == FormFieldType::Text) {
+            info->isMultiline = (info->flags & PDF_TX_FIELD_IS_MULTILINE) != 0;
+            info->isPassword = (info->flags & PDF_TX_FIELD_IS_PASSWORD) != 0;
+            info->maxLen = pdf_text_widget_max_len(ctx, widget);
+        } else if (info->type == FormFieldType::Combobox ||
+                   info->type == FormFieldType::Listbox) {
+            int n = pdf_choice_widget_options(ctx, widget, /*exportval*/ 1, nullptr);
+            if (n > 0) {
+                const char** opts = AllocArray<const char*>(n);
+                pdf_choice_widget_options(ctx, widget, /*exportval*/ 1, opts);
+                for (int i = 0; i < n; i++) {
+                    info->options.Append(str::Dup(opts[i] ? opts[i] : ""));
+                }
+                free(opts);
+            }
+        }
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        delete info;
+        return nullptr;
+    }
+    return info;
+}
+
+Vec<FormFieldInfo*>* EnumerateFormFields(EngineBase* engine, int pageNo) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || pageNo < 1) {
+        return nullptr;
+    }
+    fz_context* ctx = e->Ctx();
+    ScopedCritSec cs(&e->docLock);
+    FzPageInfo* pi = e->GetFzPageInfoCanFail(pageNo);
+    if (!pi || !pi->page) {
+        return nullptr;
+    }
+    pdf_page* pdfpage = pdf_page_from_fz_page(ctx, pi->page);
+    if (!pdfpage) {
+        return nullptr;
+    }
+    auto out = new Vec<FormFieldInfo*>();
+    fz_try(ctx) {
+        for (pdf_annot* w = pdf_first_widget(ctx, pdfpage); w; w = pdf_next_widget(ctx, w)) {
+            FormFieldInfo* info = BuildFormFieldInfo(ctx, w, pageNo);
+            if (info) {
+                out->Append(info);
+            }
+        }
+    }
+    fz_catch(ctx) {
+        fz_report_error(ctx);
+        logf("EnumerateFormFields: enumeration threw on page %d\n", pageNo);
+    }
+    return out;
+}
+
+void FreeFormFields(Vec<FormFieldInfo*>* fields) {
+    if (!fields) {
+        return;
+    }
+    DeleteVecMembers(*fields);
+    delete fields;
+}
+
+FormFieldInfo* FindFormFieldAt(EngineBase* engine, int pageNo, float pageX, float pageY) {
+    Vec<FormFieldInfo*>* all = EnumerateFormFields(engine, pageNo);
+    if (!all) {
+        return nullptr;
+    }
+    FormFieldInfo* hit = nullptr;
+    for (FormFieldInfo* f : *all) {
+        RectF b = f->bounds;
+        if (pageX >= b.x && pageX <= b.x + b.dx && pageY >= b.y && pageY <= b.y + b.dy) {
+            hit = f;
+            // detach so it isn't freed below
+            int idx = all->Find(f);
+            if (idx >= 0) {
+                all->RemoveAt(idx);
+            }
+            break;
+        }
+    }
+    FreeFormFields(all);
+    return hit;
+}
+
+bool SetFormFieldTextValue(EngineBase* engine, FormFieldInfo* field, const char* newValue) {
+    if (!field || field->type != FormFieldType::Text || field->isReadOnly) {
+        return false;
+    }
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !field->widget) {
+        return false;
+    }
+    fz_context* ctx = e->Ctx();
+    bool ok = false;
+    {
+        ScopedCritSec cs(&e->docLock);
+        fz_try(ctx) {
+            pdf_set_text_field_value(ctx, field->widget, newValue ? newValue : "");
+            pdf_update_annot(ctx, field->widget);
+            ok = true;
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("SetFormFieldTextValue: mupdf write failed\n");
+            ok = false;
+        }
+    }
+    if (ok) {
+        NotifyFormFieldModified(e, field->widget, field->pageNo);
+        str::ReplaceWithCopy(&field->value, newValue ? newValue : "");
+    }
+    return ok;
+}
+
+bool ToggleFormFieldCheckbox(EngineBase* engine, FormFieldInfo* field) {
+    if (!field || field->isReadOnly) {
+        return false;
+    }
+    if (field->type != FormFieldType::Checkbox &&
+        field->type != FormFieldType::Radiobutton) {
+        return false;
+    }
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !field->widget) {
+        return false;
+    }
+    fz_context* ctx = e->Ctx();
+    bool ok = false;
+    {
+        ScopedCritSec cs(&e->docLock);
+        fz_try(ctx) {
+            pdf_toggle_widget(ctx, field->widget);
+            ok = true;
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("ToggleFormFieldCheckbox: mupdf toggle failed\n");
+            ok = false;
+        }
+    }
+    if (ok) {
+        NotifyFormFieldModified(e, field->widget, field->pageNo);
+    }
+    return ok;
+}
+
+bool SetFormFieldChoiceValue(EngineBase* engine, FormFieldInfo* field, const char* exportValue) {
+    if (!field || field->isReadOnly) {
+        return false;
+    }
+    if (field->type != FormFieldType::Combobox &&
+        field->type != FormFieldType::Listbox) {
+        return false;
+    }
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !field->widget) {
+        return false;
+    }
+    fz_context* ctx = e->Ctx();
+    bool ok = false;
+    {
+        ScopedCritSec cs(&e->docLock);
+        fz_try(ctx) {
+            pdf_set_choice_field_value(ctx, field->widget, exportValue ? exportValue : "");
+            pdf_update_annot(ctx, field->widget);
+            ok = true;
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("SetFormFieldChoiceValue: mupdf choice write failed\n");
+            ok = false;
+        }
+    }
+    if (ok) {
+        NotifyFormFieldModified(e, field->widget, field->pageNo);
+        str::ReplaceWithCopy(&field->value, exportValue ? exportValue : "");
+    }
+    return ok;
+}
+
 /*
 Vec<RectF> GetQuadPointsAsRect(Annotation* annot) {
     EngineMupdf* e = annot->engine;
