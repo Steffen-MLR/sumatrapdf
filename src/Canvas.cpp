@@ -1503,6 +1503,10 @@ static void FormEditDestroyWindow() {
 
 static LRESULT CALLBACK FormEditWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_GETDLGCODE:
+            // Force Tab/Return/arrow keys to come through WM_KEYDOWN rather
+            // than being eaten by the dialog manager — we handle them here.
+            return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_HASSETSEL;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) {
                 FormEditCancel();
@@ -1514,9 +1518,30 @@ static LRESULT CALLBACK FormEditWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 FormEditCommit();
                 return 0;
             }
+            if (wp == VK_TAB && gFormEditField && gFormEditWin) {
+                int direction = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : +1;
+                MainWindow* win = gFormEditWin;
+                DisplayModel* dm = win->AsFixed();
+                if (!dm) {
+                    return 0;
+                }
+                pdf_annot* curWidget = gFormEditField->widget;
+                int curPage = gFormEditField->pageNo;
+                int pageCount = dm->PageCount();
+                EngineBase* engine = dm->GetEngine();
+                // Commit the current edit first (frees gFormEditField).
+                FormEditCommit();
+                FormFieldInfo* next = FindAdjacentEditableTextField(engine, pageCount,
+                                                                    curPage, curWidget,
+                                                                    direction);
+                if (next) {
+                    BeginFormFieldEdit(win, next);
+                }
+                return 0;
+            }
             break;
         case WM_CHAR:
-            if (wp == VK_ESCAPE || wp == VK_RETURN) {
+            if (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_TAB) {
                 // already handled in WM_KEYDOWN; eat to prevent edit beep
                 return 0;
             }

@@ -872,6 +872,10 @@ static MenuDef menuDefDocumentOperations[] = {
         CmdPdfBake,
     },
     {
+        _TRN("Reset Form Fields"),
+        CmdFormReset,
+    },
+    {
         _TRN("Extract Text From Document"),
         CmdDocumentExtractText,
     },

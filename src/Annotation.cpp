@@ -548,6 +548,89 @@ bool ToggleFormFieldCheckbox(EngineBase* engine, FormFieldInfo* field) {
     return ok;
 }
 
+FormFieldInfo* FindAdjacentEditableTextField(EngineBase* engine, int pageCount,
+                                             int currentPageNo, pdf_annot* currentWidget,
+                                             int direction) {
+    if (!engine || direction == 0 || pageCount < 1) {
+        return nullptr;
+    }
+    int pageNo = currentPageNo;
+    bool sameWidget = (currentWidget != nullptr);
+    // Bound the cross-page walk to avoid runaways on weird inputs.
+    int hops = pageCount + 1;
+    while (pageNo >= 1 && pageNo <= pageCount && hops-- > 0) {
+        Vec<FormFieldInfo*>* fields = EnumerateFormFields(engine, pageNo);
+        if (fields && fields->Size() > 0) {
+            int start;
+            if (sameWidget && pageNo == currentPageNo) {
+                int idx = -1;
+                for (int i = 0; i < fields->Size(); i++) {
+                    if (fields->At(i)->widget == currentWidget) {
+                        idx = i;
+                        break;
+                    }
+                }
+                start = (direction > 0) ? idx + 1 : idx - 1;
+            } else {
+                start = (direction > 0) ? 0 : fields->Size() - 1;
+            }
+            int step = direction;
+            for (int i = start;
+                 i >= 0 && i < fields->Size();
+                 i += step) {
+                FormFieldInfo* f = fields->At(i);
+                if (f->type == FormFieldType::Text && !f->isReadOnly) {
+                    fields->RemoveAt(i);
+                    FreeFormFields(fields);
+                    return f;
+                }
+            }
+        }
+        if (fields) {
+            FreeFormFields(fields);
+        }
+        pageNo += direction;
+        sameWidget = false;  // on later pages, start from edge
+    }
+    return nullptr;
+}
+
+bool ResetFormDocument(EngineBase* engine) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || !e->pdfdoc) {
+        return false;
+    }
+    fz_context* ctx = e->Ctx();
+    bool ok = false;
+    {
+        ScopedCritSec cs(&e->docLock);
+        fz_try(ctx) {
+            // exclude=0 + fields=NULL -> reset everything in the form.
+            pdf_reset_form(ctx, e->pdfdoc, nullptr, 0);
+            ok = true;
+        }
+        fz_catch(ctx) {
+            fz_report_error(ctx);
+            logf("ResetFormDocument: pdf_reset_form failed\n");
+            ok = false;
+        }
+    }
+    if (ok) {
+        e->modifiedAnnotations = true;
+        // Drop every page's cached display list so the next render shows
+        // the freshly defaulted widget values.
+        for (int i = 0; i < e->pages.Size(); i++) {
+            FzPageInfo* pi = e->pages[i];
+            if (pi && pi->displayList) {
+                ScopedCritSec rl(&e->renderLock);
+                fz_drop_display_list(ctx, pi->displayList);
+                pi->displayList = nullptr;
+            }
+        }
+    }
+    return ok;
+}
+
 bool SetFormFieldChoiceValue(EngineBase* engine, FormFieldInfo* field, const char* exportValue) {
     if (!field || field->isReadOnly) {
         return false;
