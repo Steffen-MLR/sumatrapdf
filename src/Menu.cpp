@@ -120,7 +120,7 @@ static MenuDef menuDefFile[] = {
         CmdSaveAs,
     },
     {
-        _TRN("Save Annotations to existing PDF"),
+        _TRN("&Save"),
         CmdSaveAnnotations,
     },
 //[ ACCESSKEY_ALTERNATIVE // only one of these two will be shown
@@ -872,7 +872,7 @@ static MenuDef menuDefDocumentOperations[] = {
         CmdPdfBake,
     },
     {
-        _TRN("Reset Form Fields"),
+        _TRN("Formularfelder auf Standardwerte zurücksetzen"),
         CmdFormReset,
     },
     {
@@ -966,7 +966,7 @@ static MenuDef menuDefContext[] = {
         CmdDeleteAnnotation,
     },
     {
-        _TRN("Save Annotations to existing PDF"),
+        _TRN("&Save"),
         CmdSaveAnnotations,
     },
     {
