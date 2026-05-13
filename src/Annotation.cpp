@@ -510,21 +510,29 @@ bool ToggleFormFieldCheckbox(EngineBase* engine, FormFieldInfo* field) {
     {
         ScopedCritSec cs(&e->docLock);
         fz_try(ctx) {
-            pdf_toggle_widget(ctx, field->widget);
-            // Radio toggle deselects siblings via the parent field; their
-            // appearance streams need explicit regeneration, otherwise the
-            // tile cache shows stale visuals. Walk every widget on this
-            // page and refresh — cheap, and correct for checkbox calc
-            // cascades too.
-            FzPageInfo* pi = e->GetFzPageInfoCanFail(field->pageNo);
-            if (pi && pi->page) {
-                pdf_page* pdfpage = pdf_page_from_fz_page(ctx, pi->page);
-                if (pdfpage) {
-                    for (pdf_annot* w = pdf_first_widget(ctx, pdfpage); w;
-                         w = pdf_next_widget(ctx, w)) {
-                        pdf_update_annot(ctx, w);
-                    }
+            if (field->type == FormFieldType::Radiobutton) {
+                // pdf_toggle_widget is broken for radios: it sets every
+                // sibling's /AS to the *same* name (the clicked widget's
+                // on-state) instead of each kid's own export-value vs /Off.
+                // Result: only the clicked widget renders; siblings whose
+                // /AP/N dict doesn't contain that name fall back to nothing.
+                // The mupdf source even has a TODO about it.
+                //
+                // pdf_set_field_value on the *parent* field routes through
+                // update_checkbox_selector, which iterates kids and sets
+                // each /AS to /Off or its own export-value depending on
+                // whether /AP/N has a matching entry — the spec-correct
+                // behaviour.
+                pdf_obj* widgetObj = pdf_annot_obj(ctx, field->widget);
+                pdf_obj* parent = pdf_dict_get(ctx, widgetObj, PDF_NAME(Parent));
+                if (!parent) {
+                    parent = widgetObj;
                 }
+                pdf_obj* onName = pdf_button_field_on_state(ctx, widgetObj);
+                const char* onStr = pdf_to_name(ctx, onName);
+                pdf_set_field_value(ctx, e->pdfdoc, parent, onStr ? onStr : "Yes", 0);
+            } else {
+                pdf_toggle_widget(ctx, field->widget);
             }
             ok = true;
         }
