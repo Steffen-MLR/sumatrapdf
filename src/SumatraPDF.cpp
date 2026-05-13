@@ -7069,6 +7069,21 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             ShowPdfBakeDialog(win);
             break;
 
+        case CmdFormReset: {
+            if (!tab || !dm) {
+                return 0;
+            }
+            if (ResetFormDocument(dm->GetEngine())) {
+                int pageCount = dm->PageCount();
+                for (int p = 1; p <= pageCount; p++) {
+                    RectF mb = dm->GetEngine()->PageMediabox(p);
+                    gRenderCache->Invalidate(dm, p, mb);
+                }
+                win->RedrawAllIncludingNonClient();
+            }
+            return 0;
+        }
+
         case CmdPdfCompress:
             ShowPdfCompressDialog(win);
             break;

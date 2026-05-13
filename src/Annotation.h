@@ -149,8 +149,20 @@ FormFieldInfo* FindFormFieldAt(EngineBase* engine, int pageNo, float pageX, floa
 // for invalidating the render cache for field->bounds afterwards.
 bool SetFormFieldTextValue(EngineBase* engine, FormFieldInfo* field, const char* newValue);
 
+// Find the next/previous editable text widget after `currentWidget` in the
+// document's natural page order. direction=+1 forward, direction=-1 back.
+// pageCount is the document page count. Returns an owned FormFieldInfo* or
+// nullptr if there are no more text widgets in the chosen direction.
+FormFieldInfo* FindAdjacentEditableTextField(EngineBase* engine, int pageCount,
+                                             int currentPageNo, pdf_annot* currentWidget,
+                                             int direction);
+
 // Toggle a checkbox or set a radio button on. Returns false for other types.
 bool ToggleFormFieldCheckbox(EngineBase* engine, FormFieldInfo* field);
+
+// Reset every form field in the document to its default value (PDF /DV).
+// Returns true on success.
+bool ResetFormDocument(EngineBase* engine);
 
 // Select an option in a combo/listbox. value is the export value (one of
 // field->options). Returns false for other widget types.

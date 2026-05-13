@@ -237,6 +237,7 @@ static SeqStrings gCommandNames =
     "CmdSetScreenshotHotkey\0"
     "CmdToggleReuseInstance\0"
     "CmdToggleChmUI\0"
+    "CmdFormReset\0"
     "CmdNone\0"
     "\0";
 
@@ -464,6 +465,7 @@ static i32 gCommandIds[] = {
     CmdSetScreenshotHotkey,
     CmdToggleReuseInstance,
     CmdToggleChmUI,
+    CmdFormReset,
     CmdNone,
 };
 
