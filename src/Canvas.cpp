@@ -1075,6 +1075,7 @@ static bool StopAnnotationResize(MainWindow* win, int x, int y, bool aborted) {
 static void BeginFormFieldChoice(MainWindow* win, FormFieldInfo* field);
 static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field);
 bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp);
+static void RepositionFormEditors(MainWindow* win);
 
 // Invalidate every tile on the page. Form-field writes can have far-reaching
 // effects (radio-group deselect, AcroForm calculate cascades), so per-widget
@@ -1405,6 +1406,46 @@ static bool gFormComboInTeardown = false;
 
 static void FormEditDestroyWindow();
 static void FormEditCommit();
+
+// Track widget rect when zoom or scroll changes. Called from OnPaintDocument
+// before drawing, and from scroll/wheel handlers so the editor doesn't lag
+// the page for one frame.
+static void RepositionFormEditors(MainWindow* win) {
+    if (!win) {
+        return;
+    }
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return;
+    }
+    if (gFormEditHwnd && gFormEditWin == win && gFormEditPageNo > 0) {
+        Rect r = dm->CvtToScreen(gFormEditPageNo, gFormEditPageBounds);
+        MoveWindow(gFormEditHwnd, r.x, r.y, r.dx, r.dy, FALSE);
+        // Rescale the font to the new height so the text fits.
+        HDC hdc = GetDC(win->hwndCanvas);
+        int fontSize = (int)(r.dy * 0.55f);
+        if (fontSize < 8) fontSize = 8;
+        if (fontSize > 48) fontSize = 48;
+        HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
+        ReleaseDC(win->hwndCanvas, hdc);
+        SetWindowFont(gFormEditHwnd, font, TRUE);
+    }
+    if (gFormComboHwnd && gFormComboWin == win && gFormComboPageNo > 0) {
+        Rect r = dm->CvtToScreen(gFormComboPageNo, gFormComboPageBounds);
+        // Combo's CreateWindow height is the *expanded* dropdown height;
+        // keep it big enough to hold the options.
+        int dropH = r.dy * 8;
+        if (dropH < 120) dropH = 120;
+        MoveWindow(gFormComboHwnd, r.x, r.y, r.dx, dropH, FALSE);
+        HDC hdc = GetDC(win->hwndCanvas);
+        int fontSize = (int)(r.dy * 0.55f);
+        if (fontSize < 8) fontSize = 8;
+        if (fontSize > 48) fontSize = 48;
+        HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
+        ReleaseDC(win->hwndCanvas, hdc);
+        SetWindowFont(gFormComboHwnd, font, TRUE);
+    }
+}
 
 static void FormEditCancel() {
     if (!gFormEditHwnd) {
@@ -2314,6 +2355,8 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
 
 static void OnPaintDocument(MainWindow* win) {
     auto t = TimeGet();
+    // Keep any open form editor stuck to its widget as zoom/scroll moves.
+    RepositionFormEditors(win);
     PAINTSTRUCT ps;
     HDC hdc = BeginPaint(win->hwndCanvas, &ps);
 
