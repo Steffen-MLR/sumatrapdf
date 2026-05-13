@@ -399,12 +399,23 @@ static FormFieldInfo* BuildFormFieldInfo(fz_context* ctx, pdf_annot* widget, int
                    info->type == FormFieldType::Listbox) {
             int n = pdf_choice_widget_options(ctx, widget, /*exportval*/ 1, nullptr);
             if (n > 0) {
-                const char** opts = AllocArray<const char*>(n);
-                pdf_choice_widget_options(ctx, widget, /*exportval*/ 1, opts);
-                for (int i = 0; i < n; i++) {
-                    info->options.Append(str::Dup(opts[i] ? opts[i] : ""));
+                // fz_var + fz_always so opts is freed even if the second
+                // pdf_choice_widget_options throws mid-fill.
+                const char** opts = nullptr;
+                fz_var(opts);
+                fz_try(ctx) {
+                    opts = AllocArray<const char*>(n);
+                    pdf_choice_widget_options(ctx, widget, /*exportval*/ 1, opts);
+                    for (int i = 0; i < n; i++) {
+                        info->options.Append(str::Dup(opts[i] ? opts[i] : ""));
+                    }
                 }
-                free(opts);
+                fz_always(ctx) {
+                    free(opts);
+                }
+                fz_catch(ctx) {
+                    fz_rethrow(ctx);
+                }
             }
         }
     }
@@ -453,6 +464,57 @@ void FreeFormFields(Vec<FormFieldInfo*>* fields) {
     }
     DeleteVecMembers(*fields);
     delete fields;
+}
+
+// Ensure formFieldCache has at least `pageNo` slots (1-based).
+static void EnsureFormFieldCacheSlot(EngineMupdf* e, int pageNo) {
+    while (e->formFieldCache.Size() < pageNo) {
+        e->formFieldCache.Append(nullptr);
+    }
+}
+
+const Vec<FormFieldInfo*>* GetCachedFormFields(EngineBase* engine, int pageNo) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || pageNo < 1) {
+        return nullptr;
+    }
+    EnsureFormFieldCacheSlot(e, pageNo);
+    Vec<FormFieldInfo*>* cached = e->formFieldCache[pageNo - 1];
+    if (cached) {
+        return cached;
+    }
+    Vec<FormFieldInfo*>* fresh = EnumerateFormFields(engine, pageNo);
+    if (!fresh) {
+        return nullptr;
+    }
+    e->formFieldCache[pageNo - 1] = fresh;
+    return fresh;
+}
+
+void InvalidateFormFieldCacheForPage(EngineBase* engine, int pageNo) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e || pageNo < 1 || pageNo > e->formFieldCache.Size()) {
+        return;
+    }
+    Vec<FormFieldInfo*>* cached = e->formFieldCache[pageNo - 1];
+    if (cached) {
+        FreeFormFields(cached);
+        e->formFieldCache[pageNo - 1] = nullptr;
+    }
+}
+
+void InvalidateFormFieldCacheAll(EngineBase* engine) {
+    EngineMupdf* e = AsEngineMupdf(engine);
+    if (!e) {
+        return;
+    }
+    for (int i = 0; i < e->formFieldCache.Size(); i++) {
+        Vec<FormFieldInfo*>* cached = e->formFieldCache[i];
+        if (cached) {
+            FreeFormFields(cached);
+            e->formFieldCache[i] = nullptr;
+        }
+    }
 }
 
 FormFieldInfo* FindFormFieldAt(EngineBase* engine, int pageNo, float pageX, float pageY) {
