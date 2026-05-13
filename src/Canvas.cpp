@@ -1079,13 +1079,16 @@ static void RepositionFormEditors(MainWindow* win);
 
 // Invalidate every tile on the page. Form-field writes can have far-reaching
 // effects (radio-group deselect, AcroForm calculate cascades), so per-widget
-// invalidation isn't safe — go page-wide.
+// invalidation isn't safe — go page-wide. Also drops the widget enumeration
+// cache so the next read picks up the fresh /V values.
 static void InvalidateFormPage(DisplayModel* dm, int pageNo) {
     if (!dm) {
         return;
     }
-    RectF mediabox = dm->GetEngine()->PageMediabox(pageNo);
+    EngineBase* engine = dm->GetEngine();
+    RectF mediabox = engine->PageMediabox(pageNo);
     gRenderCache->Invalidate(dm, pageNo, mediabox);
+    InvalidateFormFieldCacheForPage(engine, pageNo);
 }
 
 static void OnMouseLeftButtonDown(MainWindow* win, int x, int y, WPARAM key) {
@@ -1904,6 +1907,18 @@ bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp) {
     return false;
 }
 
+// Tear down any inline editor / combo dropdown bound to `win` without
+// touching the engine — the doc-close path calls this before deleting the
+// model, so gFormEditField->widget would dangle by the time we returned.
+void FormFieldsClearForWindow(MainWindow* win) {
+    if (gFormEditHwnd && gFormEditWin == win) {
+        FormEditCancel();
+    }
+    if (gFormComboHwnd && gFormComboWin == win) {
+        FormComboCancel();
+    }
+}
+
 static void OnMouseLeftButtonDblClk(MainWindow* win, int x, int y, WPARAM key) {
     // lf("Left button clicked on %d %d", x, y);
     auto isLeft = bit::IsMaskSet(key, (WPARAM)MK_LBUTTON);
@@ -2515,7 +2530,7 @@ static void DrawFormFieldMarkers(MainWindow* win, HDC hdc) {
         Rect prBox = dm->CvtToScreen(p, dm->GetEngine()->PageMediabox(p));
         if (prBox.x + prBox.dx < 0 || prBox.y + prBox.dy < 0) continue;
         if (prBox.x > canvasRect.dx || prBox.y > canvasRect.dy) continue;
-        Vec<FormFieldInfo*>* fields = EnumerateFormFields(dm->GetEngine(), p);
+        const Vec<FormFieldInfo*>* fields = GetCachedFormFields(dm->GetEngine(), p);
         if (!fields) {
             continue;
         }
@@ -2546,7 +2561,6 @@ static void DrawFormFieldMarkers(MainWindow* win, HDC hdc) {
                 gs.FillPolygon(&arrowBrush, tri, 3);
             }
         }
-        FreeFormFields(fields);
     }
 }
 
@@ -2623,22 +2637,33 @@ static LRESULT OnSetCursorMouseNone(MainWindow* win, HWND hwnd) {
     // widgets get a hand. The tooltip carries the field name so users can
     // tell unlabeled fields apart.
     {
+        // WM_SETCURSOR fires on every mouse move — avoid re-enumerating the
+        // page's widgets each time. Cached list is non-owned; just hit-test.
         int pageNoForm = dm->GetPageNoByPoint(pt);
         if (pageNoForm > 0) {
-            PointF pagePt = dm->CvtFromScreen(pt, pageNoForm);
-            FormFieldInfo* field = FindFormFieldAt(dm->GetEngine(), pageNoForm,
-                                                   pagePt.x, pagePt.y);
-            if (field) {
-                bool useIBeam = field->type == FormFieldType::Text;
-                SetCursorCached(useIBeam ? IDC_IBEAM : IDC_HAND);
-                if (field->name && *field->name) {
-                    Rect rc = dm->CvtToScreen(pageNoForm, field->bounds);
-                    win->ShowToolTip(field->name, rc, true);
-                } else {
-                    win->DeleteToolTip();
+            const Vec<FormFieldInfo*>* fields = GetCachedFormFields(dm->GetEngine(), pageNoForm);
+            if (fields) {
+                PointF pagePt = dm->CvtFromScreen(pt, pageNoForm);
+                FormFieldInfo* hit = nullptr;
+                for (FormFieldInfo* f : *fields) {
+                    RectF b = f->bounds;
+                    if (pagePt.x >= b.x && pagePt.x <= b.x + b.dx &&
+                        pagePt.y >= b.y && pagePt.y <= b.y + b.dy) {
+                        hit = f;
+                        break;
+                    }
                 }
-                delete field;
-                return TRUE;
+                if (hit) {
+                    bool useIBeam = hit->type == FormFieldType::Text;
+                    SetCursorCached(useIBeam ? IDC_IBEAM : IDC_HAND);
+                    if (hit->name && *hit->name) {
+                        Rect rc = dm->CvtToScreen(pageNoForm, hit->bounds);
+                        win->ShowToolTip(hit->name, rc, true);
+                    } else {
+                        win->DeleteToolTip();
+                    }
+                    return TRUE;
+                }
             }
         }
     }

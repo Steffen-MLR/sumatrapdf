@@ -2870,6 +2870,9 @@ static void CloseDocumentInCurrentTab(MainWindow* win, bool keepUIEnabled, bool 
     if (win->AsChm()) {
         win->AsChm()->RemoveParentHwnd();
     }
+    // Drop any inline form-field editor before the engine goes away, so
+    // its cached pdf_annot* doesn't dangle.
+    FormFieldsClearForWindow(win);
     ClearTocBox(win);
     AbortFinding(win, true);
 
@@ -7073,12 +7076,14 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             if (!tab || !dm) {
                 return 0;
             }
-            if (ResetFormDocument(dm->GetEngine())) {
+            EngineBase* engine = dm->GetEngine();
+            if (ResetFormDocument(engine)) {
                 int pageCount = dm->PageCount();
                 for (int p = 1; p <= pageCount; p++) {
-                    RectF mb = dm->GetEngine()->PageMediabox(p);
+                    RectF mb = engine->PageMediabox(p);
                     gRenderCache->Invalidate(dm, p, mb);
                 }
+                InvalidateFormFieldCacheAll(engine);
                 win->RedrawAllIncludingNonClient();
             }
             return 0;

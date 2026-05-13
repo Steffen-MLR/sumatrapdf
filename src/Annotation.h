@@ -144,6 +144,18 @@ struct FormFieldInfo {
 Vec<FormFieldInfo*>* EnumerateFormFields(EngineBase* engine, int pageNo);
 void FreeFormFields(Vec<FormFieldInfo*>* fields);
 
+// Cached read-only enumeration. Builds the page's widget list on first call
+// and reuses it until invalidated. Returned vec is NOT owned by the caller —
+// do not delete the entries. Returns nullptr on failure.
+//
+// Callers that mutate widgets (or run any code that does) must call
+// InvalidateFormFieldCacheForPage before relying on stale pointers, otherwise
+// the cached FormFieldInfo* may point to freed memory after MuPDF
+// regenerates appearances.
+const Vec<FormFieldInfo*>* GetCachedFormFields(EngineBase* engine, int pageNo);
+void InvalidateFormFieldCacheForPage(EngineBase* engine, int pageNo);
+void InvalidateFormFieldCacheAll(EngineBase* engine);
+
 // Return the topmost widget whose bbox contains (pageX, pageY), or nullptr.
 // Caller owns the result. Hit-test order matches MuPDF's iteration order.
 FormFieldInfo* FindFormFieldAt(EngineBase* engine, int pageNo, float pageX, float pageY);

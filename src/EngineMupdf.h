@@ -2,6 +2,7 @@
    License: GPLv3 */
 
 struct Annotation;
+struct FormFieldInfo;
 
 struct FitzPageImageInfo {
     fz_rect rect = fz_unit_rect;
@@ -130,6 +131,11 @@ class EngineMupdf : public EngineBase {
     // used to track "dirty" state of annotations. not perfect because if we add and delete
     // the same annotation, we should be back to 0
     bool modifiedAnnotations = false;
+
+    // Cached per-page widget enumeration. Parallel to `pages`; entries are
+    // built lazily and dropped via InvalidateFormFieldCacheForPage / -All when
+    // a widget is mutated or the form is reset. Cleaned up in ~EngineMupdf.
+    Vec<Vec<FormFieldInfo*>*> formFieldCache;
 
     bool Load(const char* filePath, PasswordUI* pwdUI = nullptr);
     bool Load(IStream* stream, const char* nameHint, PasswordUI* pwdUI = nullptr);

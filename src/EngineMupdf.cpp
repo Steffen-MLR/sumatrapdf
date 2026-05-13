@@ -1886,6 +1886,12 @@ EngineMupdf::~EngineMupdf() {
         pi->~FzPageInfo();
     }
 
+    // Form-field cache (lazy, parallel to `pages`).
+    for (Vec<FormFieldInfo*>* fields : formFieldCache) {
+        FreeFormFields(fields);
+    }
+    formFieldCache.Reset();
+
     fz_drop_outline(ctx, outline);
     fz_drop_outline(ctx, attachments);
 

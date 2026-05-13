@@ -13,5 +13,10 @@ extern Kind kNotifAnnotation;
 void RegisterCanvasDropTarget(HWND hwndCanvas);
 void RevokeCanvasDropTarget(HWND hwndCanvas);
 
+// Drop any inline form-field editor / choice dropdown that was bound to
+// this window. Call before tearing down the window's document so the
+// editor's cached pdf_annot* pointer doesn't outlive the engine.
+void FormFieldsClearForWindow(MainWindow* win);
+
 // Timer for mouse wheel smooth scrolling
 constexpr UINT_PTR kSmoothScrollTimerID = 6;
