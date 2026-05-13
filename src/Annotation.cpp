@@ -381,6 +381,20 @@ static FormFieldInfo* BuildFormFieldInfo(fz_context* ctx, pdf_annot* widget, int
             info->isMultiline = (info->flags & PDF_TX_FIELD_IS_MULTILINE) != 0;
             info->isPassword = (info->flags & PDF_TX_FIELD_IS_PASSWORD) != 0;
             info->maxLen = pdf_text_widget_max_len(ctx, widget);
+            // Pull the widget's /DA font size — used as the basis for the
+            // inline editor's font so it matches the surrounding text.
+            const char* daFont = nullptr;
+            float daSize = 0.0f;
+            int daN = 0;
+            float daColor[4] = {0, 0, 0, 0};
+            fz_try(ctx) {
+                pdf_annot_default_appearance(ctx, widget, &daFont, &daSize, &daN, daColor);
+                info->defaultFontPt = daSize;
+            }
+            fz_catch(ctx) {
+                fz_report_error(ctx);
+                info->defaultFontPt = 0.0f;
+            }
         } else if (info->type == FormFieldType::Combobox ||
                    info->type == FormFieldType::Listbox) {
             int n = pdf_choice_widget_options(ctx, widget, /*exportval*/ 1, nullptr);

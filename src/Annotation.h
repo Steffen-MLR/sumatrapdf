@@ -130,6 +130,10 @@ struct FormFieldInfo {
     char* name = nullptr;            // dotted field path (owned)
     char* value = nullptr;           // current value snapshot (owned, may be null)
     Vec<char*> options;              // choice exportvalues (each owned)
+    // Font size declared in the widget's /DA (default appearance), in PDF
+    // points. 0 if /DA didn't carry a usable size. The inline editor uses
+    // this + 1pt to roughly match surrounding label text.
+    float defaultFontPt = 0.0f;
 
     FormFieldInfo() = default;
     ~FormFieldInfo();

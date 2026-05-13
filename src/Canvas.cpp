@@ -1407,9 +1407,62 @@ static bool gFormComboInTeardown = false;
 static void FormEditDestroyWindow();
 static void FormEditCommit();
 
+// Returns a font size that fills `widgetHeightPx` for our inline editors,
+// clamped to a sensible range. The 0.65 factor leaves enough vertical room
+// for ascender/descender so the text doesn't get cut off, while filling
+// the box visually.
+static int FormEditorFontSizeForHeight(int widgetHeightPx) {
+    int fontSize = (int)(widgetHeightPx * 0.5f);
+    if (fontSize < 8) {
+        fontSize = 8;
+    } else if (fontSize > 48) {
+        fontSize = 48;
+    }
+    return fontSize;
+}
+
+// Pixel-space font size to use for the inline editor.
+// - Single-line widget: derive from the widget's screen-pixel height
+//   (taller widget -> bigger font fits naturally).
+// - Multiline widget: a tall textarea should still display normal-sized
+//   text on many lines, not one giant character per line. Use a fixed
+//   default; user feedback found auto-scaling unhelpful here.
+// We tried sourcing this from /DA + zoom but it was wrong outside narrow
+// zoom ranges, so we ignore /DA.
+static int FormEditorFontSizePx(MainWindow* win, FormFieldInfo* field,
+                                int widgetHeightPx) {
+    if (field && field->isMultiline) {
+        // Multiline: anchor to 15 px at 100% zoom, scale with the page zoom
+        // so the text grows with the rest of the document.
+        float zoom = 1.0f;
+        if (win) {
+            DisplayModel* dm = win->AsFixed();
+            if (dm) {
+                zoom = dm->GetZoomReal(field->pageNo);
+            }
+        }
+        int px = (int)(15.0f * zoom + 0.5f);
+        if (px < 8) px = 8;
+        if (px > 96) px = 96;
+        return px;
+    }
+    return FormEditorFontSizeForHeight(widgetHeightPx);
+}
+
 // Track widget rect when zoom or scroll changes. Called from OnPaintDocument
-// before drawing, and from scroll/wheel handlers so the editor doesn't lag
-// the page for one frame.
+// before drawing so the editor doesn't lag the page for one frame.
+//
+// Per-control "last rect" memoisation: we must not call MoveWindow /
+// SetWindowFont / CB_SETITEMHEIGHT on a combobox whose dropdown is currently
+// shown — every paint would otherwise hammer the combo and slam the dropdown
+// closed on the user. Skip when dropped, and skip when nothing changed.
+static Rect gFormEditLastRect = {};
+static Rect gFormComboLastRect = {};
+
+static bool RectEq(const Rect& a, const Rect& b) {
+    return a.x == b.x && a.y == b.y && a.dx == b.dx && a.dy == b.dy;
+}
+
 static void RepositionFormEditors(MainWindow* win) {
     if (!win) {
         return;
@@ -1420,30 +1473,39 @@ static void RepositionFormEditors(MainWindow* win) {
     }
     if (gFormEditHwnd && gFormEditWin == win && gFormEditPageNo > 0) {
         Rect r = dm->CvtToScreen(gFormEditPageNo, gFormEditPageBounds);
-        MoveWindow(gFormEditHwnd, r.x, r.y, r.dx, r.dy, FALSE);
-        // Rescale the font to the new height so the text fits.
-        HDC hdc = GetDC(win->hwndCanvas);
-        int fontSize = (int)(r.dy * 0.55f);
-        if (fontSize < 8) fontSize = 8;
-        if (fontSize > 48) fontSize = 48;
-        HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
-        ReleaseDC(win->hwndCanvas, hdc);
-        SetWindowFont(gFormEditHwnd, font, TRUE);
+        if (!RectEq(r, gFormEditLastRect)) {
+            MoveWindow(gFormEditHwnd, r.x, r.y, r.dx, r.dy, TRUE);
+            HDC hdc = GetDC(win->hwndCanvas);
+            HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg",
+                                          FormEditorFontSizePx(win, gFormEditField, r.dy));
+            ReleaseDC(win->hwndCanvas, hdc);
+            SetWindowFont(gFormEditHwnd, font, TRUE);
+            gFormEditLastRect = r;
+        }
     }
     if (gFormComboHwnd && gFormComboWin == win && gFormComboPageNo > 0) {
-        Rect r = dm->CvtToScreen(gFormComboPageNo, gFormComboPageBounds);
-        // Combo's CreateWindow height is the *expanded* dropdown height;
-        // keep it big enough to hold the options.
-        int dropH = r.dy * 8;
-        if (dropH < 120) dropH = 120;
-        MoveWindow(gFormComboHwnd, r.x, r.y, r.dx, dropH, FALSE);
-        HDC hdc = GetDC(win->hwndCanvas);
-        int fontSize = (int)(r.dy * 0.55f);
-        if (fontSize < 8) fontSize = 8;
-        if (fontSize > 48) fontSize = 48;
-        HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
-        ReleaseDC(win->hwndCanvas, hdc);
-        SetWindowFont(gFormComboHwnd, font, TRUE);
+        bool dropped = SendMessage(gFormComboHwnd, CB_GETDROPPEDSTATE, 0, 0) != 0;
+        if (!dropped) {
+            Rect r = dm->CvtToScreen(gFormComboPageNo, gFormComboPageBounds);
+            if (!RectEq(r, gFormComboLastRect)) {
+                int dropH = r.dy * 8;
+                if (dropH < 120) {
+                    dropH = 120;
+                }
+                MoveWindow(gFormComboHwnd, r.x, r.y, r.dx, dropH, TRUE);
+                HDC hdc = GetDC(win->hwndCanvas);
+                HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg",
+                                              FormEditorFontSizePx(win, gFormComboField, r.dy));
+                ReleaseDC(win->hwndCanvas, hdc);
+                SetWindowFont(gFormComboHwnd, font, TRUE);
+                int itemH = r.dy - 6;
+                if (itemH < 12) {
+                    itemH = 12;
+                }
+                SendMessage(gFormComboHwnd, CB_SETITEMHEIGHT, (WPARAM)-1, itemH);
+                gFormComboLastRect = r;
+            }
+        }
     }
 }
 
@@ -1468,6 +1530,18 @@ static void FormEditCommit() {
         return;
     }
     TempStr utf8 = HwndGetTextTemp(hwnd);
+    // Win32 EDIT stores line breaks as \r\n; mupdf's appearance regenerator
+    // can over-space the rendered text when both characters survive. Strip
+    // the carriage returns so we hand mupdf plain \n.
+    if (utf8) {
+        char* dst = utf8;
+        for (char* src = utf8; *src; src++) {
+            if (*src != '\r') {
+                *dst++ = *src;
+            }
+        }
+        *dst = '\0';
+    }
     DisplayModel* dm = win->AsFixed();
     if (dm && SetFormFieldTextValue(dm->GetEngine(), field, utf8 ? utf8 : "")) {
         InvalidateFormPage(dm, pageNo);
@@ -1498,6 +1572,7 @@ static void FormEditDestroyWindow() {
     gFormEditWin = nullptr;
     gFormEditPageNo = 0;
     gFormEditPageBounds = {};
+    gFormEditLastRect = {};
     gFormEditInTeardown = false;
 }
 
@@ -1513,13 +1588,23 @@ static LRESULT CALLBACK FormEditWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 return 0;
             }
             if (wp == VK_RETURN) {
-                // single-line editor: Enter commits. (Multiline gets newline
-                // via ES_WANTRETURN in a later iteration.)
+                bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                bool multiline = gFormEditField && gFormEditField->isMultiline;
+                if (multiline && (altDown || shiftDown)) {
+                    // Insert a newline at the caret; plain Enter still commits.
+                    SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n");
+                    return 0;
+                }
                 FormEditCommit();
                 return 0;
             }
             if (wp == VK_TAB && gFormEditField && gFormEditWin) {
-                int direction = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : +1;
+                // Shift+Tab intentionally falls through to no-op; only
+                // forward navigation is supported for now.
+                if (GetKeyState(VK_SHIFT) & 0x8000) {
+                    return 0;
+                }
                 MainWindow* win = gFormEditWin;
                 DisplayModel* dm = win->AsFixed();
                 if (!dm) {
@@ -1532,8 +1617,7 @@ static LRESULT CALLBACK FormEditWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 // Commit the current edit first (frees gFormEditField).
                 FormEditCommit();
                 FormFieldInfo* next = FindAdjacentEditableTextField(engine, pageCount,
-                                                                    curPage, curWidget,
-                                                                    direction);
+                                                                    curPage, curWidget, +1);
                 if (next) {
                     BeginFormFieldEdit(win, next);
                 }
@@ -1594,23 +1678,36 @@ static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field) {
         SendMessage(hwnd, EM_LIMITTEXT, (WPARAM)field->maxLen, 0);
     }
     HDC hdc = GetDC(win->hwndCanvas);
-    int fontSize = (int)(screenRect.dy * 0.55f);
-    if (fontSize < 8) {
-        fontSize = 8;
-    } else if (fontSize > 48) {
-        fontSize = 48;
-    }
-    HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
+    HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg",
+                                  FormEditorFontSizePx(win, field, screenRect.dy));
     ReleaseDC(win->hwndCanvas, hdc);
     SetWindowFont(hwnd, font, TRUE);
 
-    HwndSetText(hwnd, field->value ? field->value : "");
+    // Expand bare \n to \r\n for multiline EDIT, which expects CRLF line
+    // breaks internally. We strip the \r again on commit.
+    if (field->value && field->isMultiline && strchr(field->value, '\n')) {
+        size_t n = strlen(field->value);
+        char* buf = AllocArray<char>(n * 2 + 1);
+        char* dst = buf;
+        for (const char* src = field->value; *src; src++) {
+            if (*src == '\n' && (src == field->value || src[-1] != '\r')) {
+                *dst++ = '\r';
+            }
+            *dst++ = *src;
+        }
+        *dst = '\0';
+        HwndSetText(hwnd, buf);
+        free(buf);
+    } else {
+        HwndSetText(hwnd, field->value ? field->value : "");
+    }
 
     gFormEditHwnd = hwnd;
     gFormEditWin = win;
     gFormEditField = field;
     gFormEditPageNo = field->pageNo;
     gFormEditPageBounds = field->bounds;
+    gFormEditLastRect = screenRect;
     gFormEditOrigProc = (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC);
     SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)FormEditWndProc);
 
@@ -1670,6 +1767,7 @@ static void FormComboDestroyWindow() {
     gFormComboWin = nullptr;
     gFormComboPageNo = 0;
     gFormComboPageBounds = {};
+    gFormComboLastRect = {};
     gFormComboInTeardown = false;
 }
 
@@ -1737,13 +1835,8 @@ static void BeginFormFieldChoice(MainWindow* win, FormFieldInfo* field) {
         return;
     }
     HDC hdc = GetDC(win->hwndCanvas);
-    int fontSize = (int)(screenRect.dy * 0.55f);
-    if (fontSize < 8) {
-        fontSize = 8;
-    } else if (fontSize > 48) {
-        fontSize = 48;
-    }
-    HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg", fontSize);
+    HFONT font = CreateSimpleFont(hdc, "MS Shell Dlg",
+                                  FormEditorFontSizePx(win, field, screenRect.dy));
     ReleaseDC(win->hwndCanvas, hdc);
     SetWindowFont(hwnd, font, TRUE);
 
@@ -1765,17 +1858,36 @@ static void BeginFormFieldChoice(MainWindow* win, FormFieldInfo* field) {
     gFormComboField = field;
     gFormComboPageNo = field->pageNo;
     gFormComboPageBounds = field->bounds;
+    gFormComboLastRect = screenRect;
     gFormComboOrigProc = (WNDPROC)GetWindowLongPtr(hwnd, GWLP_WNDPROC);
     SetWindowLongPtr(hwnd, GWLP_WNDPROC, (LONG_PTR)FormComboWndProc);
 
+    // Pin the closed-combo height to the widget rect height so the inline
+    // dropdown lines up with the surrounding form layout.
+    {
+        int itemH = screenRect.dy - 6;
+        if (itemH < 12) {
+            itemH = 12;
+        }
+        SendMessage(hwnd, CB_SETITEMHEIGHT, (WPARAM)-1, itemH);
+    }
+
     HwndSetFocus(hwnd);
     if (!isListbox) {
-        SendMessage(hwnd, CB_SHOWDROPDOWN, TRUE, 0);
+        // Post (not Send) so the dropdown opens after the WM_LBUTTONDOWN /
+        // WM_LBUTTONUP pair that brought us here finishes draining; sending
+        // synchronously caused the first-click open-then-close flicker.
+        PostMessage(hwnd, CB_SHOWDROPDOWN, TRUE, 0);
     }
 }
 
 // Called from WndProcCanvasFixedPageUI on WM_COMMAND from our combo/listbox child.
 // Returns true if the message was for our control and was consumed.
+//
+// We deliberately ignore CBN_KILLFOCUS / LBN_KILLFOCUS — focus moves to the
+// dropdown's internal listbox briefly on open, and treating that as a cancel
+// caused the combo to flicker open-and-close on the first click. Click-outside
+// is still handled via CBN_SELENDCANCEL.
 bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp) {
     if ((HWND)lp != gFormComboHwnd) {
         return false;
@@ -1785,7 +1897,7 @@ bool FormChoiceHandleCommand(WPARAM wp, LPARAM lp) {
         FormComboCommitSelection();
         return true;
     }
-    if (code == CBN_SELENDCANCEL || code == CBN_KILLFOCUS || code == LBN_KILLFOCUS) {
+    if (code == CBN_SELENDCANCEL) {
         FormComboCancel();
         return true;
     }
@@ -2378,6 +2490,66 @@ static bool DrawDocument(MainWindow* win, HDC hdc, RECT* rcArea) {
     return shouldPaint;
 }
 
+// Translucent blue fill + black dropdown arrow for every form widget on
+// every visible page, so users can see them at a glance and recognise
+// comboboxes. Drawn onto the back buffer so it flushes in one go and
+// doesn't flicker.
+static void DrawFormFieldMarkers(MainWindow* win, HDC hdc) {
+    DisplayModel* dm = win->AsFixed();
+    if (!dm) {
+        return;
+    }
+    Rect canvasRect = ClientRect(win->hwndCanvas);
+    int pageCount = dm->PageCount();
+    Gdiplus::Graphics gs(hdc);
+    gs.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::SolidBrush fillBrush(Gdiplus::Color(96, 130, 180, 240)); // ~38% alpha
+    Gdiplus::SolidBrush arrowBrush(Gdiplus::Color(220, 0, 0, 0));     // near-opaque black
+    for (int p = 1; p <= pageCount; p++) {
+        // Skip pages not currently in view — CvtToScreen logs an error and
+        // returns junk when the page hasn't been loaded yet (LazyLoading
+        // off still doesn't preload non-visible pages on big docs).
+        if (!dm->PageShown(p) || !dm->PageVisibleNearby(p)) {
+            continue;
+        }
+        Rect prBox = dm->CvtToScreen(p, dm->GetEngine()->PageMediabox(p));
+        if (prBox.x + prBox.dx < 0 || prBox.y + prBox.dy < 0) continue;
+        if (prBox.x > canvasRect.dx || prBox.y > canvasRect.dy) continue;
+        Vec<FormFieldInfo*>* fields = EnumerateFormFields(dm->GetEngine(), p);
+        if (!fields) {
+            continue;
+        }
+        for (FormFieldInfo* f : *fields) {
+            if (f->type == FormFieldType::Signature ||
+                f->type == FormFieldType::Unknown) {
+                continue;
+            }
+            Rect r = dm->CvtToScreen(p, f->bounds);
+            if (f->type == FormFieldType::Radiobutton) {
+                gs.FillEllipse(&fillBrush, r.x, r.y, r.dx, r.dy);
+            } else {
+                gs.FillRectangle(&fillBrush, r.x, r.y, r.dx, r.dy);
+            }
+            if (f->type == FormFieldType::Combobox ||
+                f->type == FormFieldType::Listbox) {
+                int triH = r.dy / 4;
+                if (triH < 4) triH = 4;
+                if (triH > 10) triH = 10;
+                int rightPad = 8;  // bit of breathing room from widget edge
+                int triCx = r.x + r.dx - rightPad - triH;
+                int triCy = r.y + r.dy / 2;
+                Gdiplus::PointF tri[3] = {
+                    {(float)(triCx - triH), (float)(triCy - triH / 2)},
+                    {(float)(triCx + triH), (float)(triCy - triH / 2)},
+                    {(float)triCx,          (float)(triCy + triH / 2)},
+                };
+                gs.FillPolygon(&arrowBrush, tri, 3);
+            }
+        }
+        FreeFormFields(fields);
+    }
+}
+
 static void OnPaintDocument(MainWindow* win) {
     auto t = TimeGet();
     // Keep any open form editor stuck to its widget as zoom/scroll moves.
@@ -2394,6 +2566,9 @@ static void OnPaintDocument(MainWindow* win) {
             break;
         default:
             bool shouldPaint = DrawDocument(win, win->buffer->GetDC(), &ps.rcPaint);
+            // Overlay form-field markers on the back buffer so they're part
+            // of the same flush — avoids flicker.
+            DrawFormFieldMarkers(win, win->buffer->GetDC());
             if (!gNoFlickerRender || shouldPaint) {
                 win->buffer->Flush(hdc);
             }
