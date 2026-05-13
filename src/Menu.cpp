@@ -872,7 +872,7 @@ static MenuDef menuDefDocumentOperations[] = {
         CmdPdfBake,
     },
     {
-        _TRN("Formularfelder auf Standardwerte zurücksetzen"),
+        _TRN("Reset form fields to defaults"),
         CmdFormReset,
     },
     {
