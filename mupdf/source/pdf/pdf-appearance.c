@@ -2092,6 +2092,65 @@ static const char *full_font_name(const char **name)
 	return *name = "Helv", "Helvetica";
 }
 
+#define FIT_MIN_SIZE 4.0f
+
+/* Count how many lines `text` wraps into at `size` within width `maxw`.
+ * Mirrors the wrapping in write_string_with_quadding without emitting. */
+static int
+count_wrapped_lines(fz_context *ctx, fz_text_language lang, fz_font *font,
+	float size, const char *a, float maxw)
+{
+	const char *b;
+	int lines = 0;
+	while (*a)
+	{
+		(void) break_string(ctx, lang, font, size, a, &b, maxw);
+		if (b <= a)
+			break; /* safety: break_string always advances, but guard anyway */
+		lines++;
+		a = b;
+	}
+	return lines;
+}
+
+/* Largest size in [FIT_MIN_SIZE, desired] whose wrapped lines fit in height h.
+ * Never grows beyond `desired`. required_height(size) is monotonically
+ * increasing in size (bigger font -> more wraps AND taller lines), so a
+ * binary search yields the largest fitting size. */
+static float
+fit_multiline_font_size(fz_context *ctx, fz_text_language lang, fz_font *font,
+	float desired, const char *text, float w, float h, float lineheight_factor)
+{
+	float lo, hi, best;
+	int i;
+
+	if (desired <= FIT_MIN_SIZE || text == NULL || *text == 0 || w <= 0 || h <= 0)
+		return desired;
+
+	/* Already fits at the desired size? Keep it (never grow). */
+	if (count_wrapped_lines(ctx, lang, font, desired, text, w) * desired * lineheight_factor <= h)
+		return desired;
+
+	lo = FIT_MIN_SIZE;
+	hi = desired;
+	best = FIT_MIN_SIZE;
+	for (i = 0; i < 24; i++)
+	{
+		float mid = (lo + hi) / 2;
+		int lines = count_wrapped_lines(ctx, lang, font, mid, text, w);
+		if (lines * mid * lineheight_factor <= h)
+		{
+			best = mid;
+			lo = mid;
+		}
+		else
+		{
+			hi = mid;
+		}
+	}
+	return best;
+}
+
 static void
 write_variable_text(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, pdf_obj **res,
 	fz_text_language lang, const char *text,
@@ -2124,6 +2183,9 @@ write_variable_text(fz_context *ctx, pdf_annot *annot, fz_buffer *buf, pdf_obj *
 					size = h;
 			}
 		}
+
+		if (multiline)
+			size = fit_multiline_font_size(ctx, lang, font, size, text, w, h, lineheight);
 
 		lineheight = size * lineheight;
 		baseline = size * baseline;
@@ -2195,6 +2257,9 @@ layout_variable_text(fz_context *ctx, fz_layout_block *out,
 					size = h;
 			}
 		}
+
+		if (multiline)
+			size = fit_multiline_font_size(ctx, lang, font, size, text, w, h, lineheight);
 
 		lineheight = size * lineheight;
 		baseline = size * baseline;
