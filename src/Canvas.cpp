@@ -1661,12 +1661,17 @@ static void BeginFormFieldEdit(MainWindow* win, FormFieldInfo* field) {
     DisplayModel* dm = win->AsFixed();
     Rect screenRect = dm->CvtToScreen(field->pageNo, field->bounds);
 
-    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL;
+    DWORD style = WS_CHILD | WS_VISIBLE;
     if (field->isPassword) {
         style |= ES_PASSWORD;
     }
     if (field->isMultiline) {
-        style |= ES_MULTILINE | ES_AUTOVSCROLL;
+        // No ES_AUTOHSCROLL -> the multiline EDIT word-wraps long lines.
+        // WS_VSCROLL shows a vertical scrollbar (only when content overflows)
+        // so all text stays reachable while editing.
+        style |= ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL;
+    } else {
+        style |= ES_AUTOHSCROLL;
     }
     DWORD exStyle = WS_EX_CLIENTEDGE;
     HMODULE hmod = GetModuleHandleW(nullptr);
