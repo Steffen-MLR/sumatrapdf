@@ -153,6 +153,13 @@ enum
 void pdf_calculate_form(fz_context *ctx, pdf_document *doc);
 void pdf_reset_form(fz_context *ctx, pdf_document *doc, pdf_obj *fields, int exclude);
 
+/*
+	Force local (non-persisted) appearance resynthesis of multiline text
+	widgets when their page is loaded. Makes the auto-shrink apply to fields
+	that are never edited. Does NOT mark the document as modified.
+*/
+void pdf_force_synthetic_appearances(fz_context *ctx, pdf_document *doc, int enable);
+
 int pdf_field_type(fz_context *ctx, pdf_obj *field);
 const char *pdf_field_type_string(fz_context *ctx, pdf_obj *field);
 int pdf_field_flags(fz_context *ctx, pdf_obj *field);

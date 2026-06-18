@@ -412,6 +412,17 @@ pdf_load_annots(fz_context *ctx, pdf_page *page)
 				widget->needs_new_local_ap = 1;
 			}
 		}
+		else if (page->doc->force_synthetic_appearances)
+		{
+			pdf_annot *widget;
+			for (widget = page->widgets; widget; widget = widget->next)
+			{
+				if (pdf_widget_type(ctx, widget) != PDF_WIDGET_TYPE_TEXT)
+					continue;
+				if (pdf_field_flags(ctx, widget->obj) & PDF_TX_FIELD_IS_MULTILINE)
+					widget->needs_new_local_ap = 1; /* local: not persisted, no dirty */
+			}
+		}
 	}
 
 	/* And actually update the page so that any annotations required

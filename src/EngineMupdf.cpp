@@ -2514,6 +2514,11 @@ bool EngineMupdf::FinishLoading() {
         return true;
     }
 
+    // fork: make multiline text fields auto-shrink to fit even when never
+    // edited. Forces local (non-persisted) AP resynthesis on page load;
+    // does not mark the document as modified, so no spurious save prompt.
+    pdf_force_synthetic_appearances(ctx, pdfdoc, 1);
+
     ScopedCritSec scope(&docLock);
 
     for (int pageNo = 0; pageNo < pageCount; pageNo++) {

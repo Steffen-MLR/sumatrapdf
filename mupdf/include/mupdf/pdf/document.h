@@ -540,6 +540,7 @@ struct pdf_document
 	int recalculate;
 	int redacted;
 	int resynth_required;
+	int force_synthetic_appearances; /* fork: force local AP resynth of multiline text widgets on load */
 
 	pdf_doc_event_cb *event_cb;
 	pdf_free_doc_event_data_cb *free_event_data_cb;

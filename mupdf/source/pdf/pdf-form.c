@@ -658,6 +658,12 @@ pdf_update_open_pages(fz_context *ctx, pdf_document *doc)
 	return changed;
 }
 
+void pdf_force_synthetic_appearances(fz_context *ctx, pdf_document *doc, int enable)
+{
+	if (doc)
+		doc->force_synthetic_appearances = enable;
+}
+
 pdf_annot *pdf_first_widget(fz_context *ctx, pdf_page *page)
 {
 	return page->widgets;
